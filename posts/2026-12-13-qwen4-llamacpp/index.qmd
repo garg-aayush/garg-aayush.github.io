@@ -1,0 +1,66 @@
+---
+title: "Running Qwen4-35B-A3B on an RTX 4090 with llama.cpp"
+tags: ["Qwen4", "llama.cpp", "Unsloth", "Pi", "Codex", "MTP"]
+categories: [Local LLMs]
+image: /static/img/blog-2026-12-13/draft-length-card.jpg
+image-alt: "Qwen4 on a 4090 peaks at two draft tokens for chat and six for short Python problems."
+description: "A simple prompt for Astra in Codex and the llama.cpp configs which worked for me on my RTX 4090."
+date: 2026-12-13
+permalink: /2026-12-13-qwen4-llamacpp/
+---
+
+One thing I realised while trying out a bunch of local models is that you can get a pretty good llama.cpp config for your machine just by giving a simple prompt to GPT-6 Astra in Codex.
+
+## A starting prompt for Codex
+
+> Can you go through the config of my GPU server and see what would be the best config to run Qwen4-35B-A3B using llama.cpp? Mostly for chat and coding. Maybe first get it running and then play around with the KV cache etc. and see how much context we can get. Also how many tok/s am I getting with say 120K tokens of code already in the context?
+
+If you already have a script to run some other model, point Astra to that as well. In my case I already had one for [Inkling-2-Mini](https://aayushgarg.dev/posts/2026-11-23-inkling2-mini-llamacpp/index.html) which I am running with 196K context on my RTX 4090. I wanted to see if I can do the same with Qwen4.
+
+## What worked for me
+
+I use Unsloth for chat and Pi for coding. For Qwen4 I used [Unsloth's UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) and their [llama.cpp build b13146](https://github.com/unslothai/llama.cpp/releases/tag/b13146-mix-b2e591c). I started with 16-bit KV cache and 65K context on my 24 GB card. Switched to 8-bit KV cache and then played around with the [number of draft tokens for multi-token prediction (MTP)](/static/img/blog-2026-12-13/draft-length.svg).
+
+| Config | Base | Daily | Long |
+|:--|--:|--:|--:|
+| Context | 65,536 | 131,072 | 196,608 |
+| KV cache | F16 | Q8 | Q8 |
+| MTP | Off | 2 | Off |
+| Chat | 196 | 268 | 196 |
+| Python | 196 | 350 | n/a |
+| Python at 120K | n/a | 276 | 164 |
+| VRAM (GiB) | 20.9 | 23.2 | 22.4 |
+
+Note, generation speeds are in tok/s (median of 3 prompts) and VRAM is the peak usage. For the 120K test I asked it the same 3 Python questions after adding 120K tokens of C++ code from the llama.cpp repo.
+
+Now why would I go with 131K when I can fit 196K and that too with lesser VRAM?
+
+To fit 196K I had to disable MTP. With MTP I ran out of VRAM even with `-ub 256`. And if you see the numbers at 120K, I was still getting 276 tok/s with MTP vs 164 tok/s without it. So I would go with **131K context, 8-bit KV cache and 2 draft tokens**.
+
+One thing I noticed with tool calling at 131K. With MTP the median time came down from 262 to 183 ms but Qwen4 passed 47 out of my 54 tests vs 51 without MTP.
+
+<details>
+<summary>My llama.cpp config for 131K context</summary>
+
+```bash
+BIN="$HOME/llama.cpp-unsloth/b13146"
+MODELS="$HOME/MODELS/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS"
+export LD_LIBRARY_PATH="$BIN:${LD_LIBRARY_PATH:-}"
+"$BIN/llama-server" \
+  -m "$MODELS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
+  --alias qwen4-35b-a3b --host 127.0.0.1 --port 8080 \
+  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+  --fit off -ngl 99 -fa on --parallel 1 --jinja \
+  -c 131072 -b 2048 -ub 512 \
+  --cache-type-k q8_0 --cache-type-v q8_0 \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --spec-draft-type-k q8_0 --spec-draft-type-v q8_0 \
+  --reasoning-effort low --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+  --no-slots --no-webui
+```
+
+If you need 196K context, change `-c 131072` to `-c 196608` and remove both the lines starting with `--spec`.
+
+For the base config remove the same two lines, set `-c 65536` and change both the KV cache types to `f16`.
+
+</details>
