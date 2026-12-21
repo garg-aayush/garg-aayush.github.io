@@ -15,7 +15,246 @@
 <link>https://aayushgarg.dev/blog/</link>
 </image>
 <generator>quarto-1.10.18</generator>
-<lastBuildDate>Mon, 23 Nov 2026 00:00:00 GMT</lastBuildDate>
+<lastBuildDate>Sun, 13 Dec 2026 00:00:00 GMT</lastBuildDate>
+<item>
+  <title>Running Qwen4-35B-A3B on an RTX 4090 with llama.cpp</title>
+  <dc:creator>Aayush Garg</dc:creator>
+  <link>https://aayushgarg.dev/posts/2026-12-13-qwen4-llamacpp/</link>
+  <description><![CDATA[ 
+
+
+
+
+
+<p>One thing I realised while trying out a bunch of local models is that you can get a pretty good llama.cpp config for your machine just by giving a simple prompt to GPT-6 Astra in Codex.</p>
+<section id="a-starting-prompt-for-codex" class="level2">
+<h2 class="anchored" data-anchor-id="a-starting-prompt-for-codex">A starting prompt for Codex</h2>
+<blockquote class="blockquote">
+<p>Can you go through the config of my GPU server and see what would be the best config to run Qwen4-35B-A3B using llama.cpp? Mostly for chat and coding. Maybe first get it running and then play around with the KV cache etc. and see how much context we can get. Also how many tok/s am I getting with say 120K tokens of code already in the context?</p>
+</blockquote>
+<p>If you already have a script to run some other model, point Astra to that as well. In my case I already had one for <a href="https://aayushgarg.dev/posts/2026-11-23-inkling2-mini-llamacpp/index.html">Inkling-2-Mini</a> which I am running with 196K context on my RTX 4090. I wanted to see if I can do the same with Qwen4.</p>
+</section>
+<section id="what-worked-for-me" class="level2">
+<h2 class="anchored" data-anchor-id="what-worked-for-me">What worked for me</h2>
+<p>I use Unsloth for chat and Pi for coding. For Qwen4 I used <a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS">Unsloth’s UD-IQ4_XS</a> and their <a href="https://github.com/unslothai/llama.cpp/releases/tag/b13146-mix-b2e591c">llama.cpp build b13146</a>. I started with 16-bit KV cache and 65K context on my 24 GB card. Switched to 8-bit KV cache and then played around with the <a href="../../static/img/blog-2026-12-13/draft-length.svg">number of draft tokens for multi-token prediction (MTP)</a>.</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Config</th>
+<th style="text-align: right;">Base</th>
+<th style="text-align: right;">Daily</th>
+<th style="text-align: right;">Long</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Context</td>
+<td style="text-align: right;">65,536</td>
+<td style="text-align: right;">131,072</td>
+<td style="text-align: right;">196,608</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">KV cache</td>
+<td style="text-align: right;">F16</td>
+<td style="text-align: right;">Q8</td>
+<td style="text-align: right;">Q8</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">MTP</td>
+<td style="text-align: right;">Off</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">Off</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Chat</td>
+<td style="text-align: right;">196</td>
+<td style="text-align: right;">268</td>
+<td style="text-align: right;">196</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Python</td>
+<td style="text-align: right;">196</td>
+<td style="text-align: right;">350</td>
+<td style="text-align: right;">n/a</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Python at 120K</td>
+<td style="text-align: right;">n/a</td>
+<td style="text-align: right;">276</td>
+<td style="text-align: right;">164</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">VRAM (GiB)</td>
+<td style="text-align: right;">20.9</td>
+<td style="text-align: right;">23.2</td>
+<td style="text-align: right;">22.4</td>
+</tr>
+</tbody>
+</table>
+<p>Note, generation speeds are in tok/s (median of 3 prompts) and VRAM is the peak usage. For the 120K test I asked it the same 3 Python questions after adding 120K tokens of C++ code from the llama.cpp repo.</p>
+<p>Now why would I go with 131K when I can fit 196K and that too with lesser VRAM?</p>
+<p>To fit 196K I had to disable MTP. With MTP I ran out of VRAM even with <code>-ub 256</code>. And if you see the numbers at 120K, I was still getting 276 tok/s with MTP vs 164 tok/s without it. So I would go with <strong>131K context, 8-bit KV cache and 2 draft tokens</strong>.</p>
+<p>One thing I noticed with tool calling at 131K. With MTP the median time came down from 262 to 183 ms but Qwen4 passed 47 out of my 54 tests vs 51 without MTP.</p>
+<details>
+<summary>
+My llama.cpp config for 131K context
+</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb1-1"><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">BIN</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$HOME</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">/llama.cpp-unsloth/b13146"</span></span>
+<span id="cb1-2"><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">MODELS</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$HOME</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">/MODELS/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS"</span></span>
+<span id="cb1-3"><span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">export</span> <span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">LD_LIBRARY_PATH</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$BIN</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">:</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">${LD_LIBRARY_PATH</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:-</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">}</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span></span>
+<span id="cb1-4"><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$BIN</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">/llama-server"</span> <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-5">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-m</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$MODELS</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"</span> <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-6">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--alias</span> qwen4-35b-a3b <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--host</span> 127.0.0.1 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--port</span> 8080 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-7">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--load-mode</span> mmap <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--lazy-mode</span> on <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-ot</span> per_layer_token_embd=CPU <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-8">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--fit</span> off <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-ngl</span> 99 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-fa</span> on <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--parallel</span> 1 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--jinja</span> <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-9">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-c</span> 131072 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-b</span> 2048 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-ub</span> 512 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-10">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--cache-type-k</span> q8_0 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--cache-type-v</span> q8_0 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-11">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--spec-type</span> draft-mtp <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--spec-draft-n-max</span> 2 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-12">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--spec-draft-type-k</span> q8_0 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--spec-draft-type-v</span> q8_0 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-13">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--reasoning-effort</span> low <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--temp</span> 1.0 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--top-p</span> 0.95 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--top-k</span> 20 <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--min-p</span> 0.0 <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\</span></span>
+<span id="cb1-14">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--no-slots</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">--no-webui</span></span></code></pre></div></div>
+<p>If you need 196K context, change <code>-c 131072</code> to <code>-c 196608</code> and remove both the lines starting with <code>--spec</code>.</p>
+<p>For the base config remove the same two lines, set <code>-c 65536</code> and change both the KV cache types to <code>f16</code>.</p>
+</details>
+
+
+
+</section>
+
+ ]]></description>
+  <category>Local LLMs</category>
+  <guid>https://aayushgarg.dev/posts/2026-12-13-qwen4-llamacpp/</guid>
+  <pubDate>Sun, 13 Dec 2026 00:00:00 GMT</pubDate>
+  <media:content url="https://aayushgarg.dev/static/img/blog-2026-12-13/draft-length-card.jpg" medium="image" type="image/jpeg"/>
+</item>
 <item>
   <title>Running Inkling-2-Mini on an RTX 4090 with llama.cpp</title>
   <dc:creator>Aayush Garg</dc:creator>
